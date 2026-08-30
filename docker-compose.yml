@@ -1,0 +1,20 @@
+services:
+  review-agent:
+    build: .
+    image: ai-review-response-agent:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DB_PATH: /app/data/reviews.db
+      CLIENT_CONFIG_PATH: /app/client.config.json
+    volumes:
+      # The per-deployment config, mounted read-only.
+      - ./client.config.json:/app/client.config.json:ro
+      - review-data:/app/data
+
+volumes:
+  review-data:

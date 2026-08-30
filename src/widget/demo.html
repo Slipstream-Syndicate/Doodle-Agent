@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Review Agent — widget demo</title>
+    <style>
+      body {
+        font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        max-width: 60rem;
+        margin: 0 auto;
+        padding: 2rem 1rem;
+        color: #111;
+        background: #fff;
+      }
+      h1 { font-size: 1.5rem; }
+      h2 { font-size: 1.1rem; margin-top: 2.5rem; }
+      p.note { color: #555; font-size: 0.92rem; }
+      code { background: #f2f2f3; padding: 0.1rem 0.3rem; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>Review Agent — widget demo</h1>
+    <p class="note">
+      Both widgets below are served from this deployment. On a real site they are dropped onto the
+      client's own pages with a single <code>&lt;script&gt;</code> tag, and that site's origin is
+      added to <code>allowedOrigins</code> in <code>client.config.json</code>.
+    </p>
+
+    <h2>Submission widget</h2>
+    <p class="note">Posts to <code>/reviews</code>. A reply is shown only if it passed the compliance checks and was auto-posted.</p>
+    <div id="review-widget"></div>
+    <script src="/widget/review-form.js" data-target="#review-widget"></script>
+
+    <h2>Showcase widget</h2>
+    <p class="note">Reads <code>/showcase</code> — published 4-5 star reviews only.</p>
+    <div id="review-showcase"></div>
+    <script src="/widget/showcase.js" data-target="#review-showcase" data-limit="6"></script>
+  </body>
+</html>

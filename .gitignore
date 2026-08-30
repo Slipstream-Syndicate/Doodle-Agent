@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.test-build/
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+client.config.json

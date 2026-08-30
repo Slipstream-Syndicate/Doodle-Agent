@@ -1,0 +1,42 @@
+{
+  "productName": "Acme Widgets",
+  "tone": "professional and warm, plain language, no corporate jargon",
+  "publicContactChannel": "support@acmewidgets.example.com",
+  "feedbackPortal": {
+    "email": "product-feedback-internal@acmewidgets.example.com"
+  },
+  "competitors": [
+    "WidgetCo",
+    "GadgetWorks"
+  ],
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5",
+    "maxAttempts": 3
+  },
+  "automation": {
+    "requireApproval": {
+      "high": false,
+      "low": false
+    }
+  },
+  "showcase": {
+    "requireApproval": false,
+    "autoPublishMinRating": 4
+  },
+  "allowedOrigins": [
+    "https://acmewidgets.example.com"
+  ],
+  "agent": {
+    "displayName": "Acme Widgets - Response Agent",
+    "avatarInitials": "A",
+    "avatarColor": "#5b3df5",
+    "showBotBadge": true,
+    "botBadgeText": "Automated"
+  },
+  "integration": {
+    "mode": "sync",
+    "callbackUrl": "https://acmewidgets.example.com/hooks/review-reply",
+    "callbackRetries": 2
+  }
+}
