@@ -9,7 +9,7 @@ import type { Transporter } from "nodemailer";
 import { getDb } from "../src/db";
 import { setTransport } from "../src/routing/feedback-portal/email";
 import { createServer } from "../src/server";
-import { makeAppConfig } from "./helpers";
+import { intakeHeaders, makeAppConfig, waitFor } from "./helpers";
 
 /**
  * End-to-end coverage over real HTTP, exercising the genuine OpenAI adapter against a
@@ -58,7 +58,7 @@ function startMockLlm(): Promise<Server> {
 async function submit(body: unknown) {
   const res = await fetch(`${baseUrl}/reviews`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: intakeHeaders(),
     body: JSON.stringify(body),
   });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
@@ -134,7 +134,7 @@ describe("end-to-end: happy path", () => {
 
     // Answered publicly, kept off the marketing feed, and tracked internally.
     assert.equal(((await (await fetch(`${baseUrl}/showcase`)).json()) as unknown[]).length, 0);
-    assert.equal(sentMail.length, 1);
+    await waitFor(() => sentMail.length === 1, 3000, "feedback email");
     assert.match(String(sentMail[0].text), /fuse burnt out/);
   });
 });
@@ -176,7 +176,7 @@ describe("end-to-end: guardrails", () => {
     assert.equal(json.reply, null, "a held draft must not reach the reviewer's browser");
 
     assert.equal(((await (await fetch(`${baseUrl}/showcase`)).json()) as unknown[]).length, 0);
-    assert.equal(sentMail.length, 1);
+    await waitFor(() => sentMail.length === 1, 3000, "priority email");
     assert.match(String(sentMail[0].subject), /PRIORITY/);
     assert.match(String(sentMail[0].text), /NOT posted/);
   });
@@ -219,14 +219,14 @@ describe("end-to-end: escalation", () => {
     });
 
     assert.equal(json.status, "posted");
-    assert.equal(sentMail.length, 1);
+    await waitFor(() => sentMail.length === 1, 3000, "priority email");
     assert.match(String(sentMail[0].subject), /PRIORITY/);
     assert.match(String(sentMail[0].text), /Legal or security threat/);
   });
 });
 
 describe("end-to-end: approval workflow", () => {
-  it("lets an operator approve a held reply and publish it", async () => {
+  it("lets an operator knowingly override a held reply and publish it", async () => {
     scriptedReplies = [
       `Thanks Jamie! Here is a discount for the dock. ${SIGNOFF}`,
       `Thanks Jamie! Discount incoming for the dock. ${SIGNOFF}`,
@@ -242,11 +242,33 @@ describe("end-to-end: approval workflow", () => {
     assert.equal(((await (await fetch(`${baseUrl}/showcase`)).json()) as unknown[]).length, 0);
 
     const config = makeAppConfig();
+    const headers = {
+      authorization: `Bearer ${config.adminToken}`,
+      accept: "application/json",
+      "content-type": "application/json",
+    };
+
+    // The draft still promises a discount, so a plain approve is refused...
+    const refused = await fetch(`${baseUrl}/admin/reviews/${json.id}/approve`, { method: "POST", headers });
+    assert.equal(refused.status, 422);
+    assert.equal(((await (await fetch(`${baseUrl}/showcase`)).json()) as unknown[]).length, 0);
+
+    // ...and only an explicit override publishes it, recorded in the review's history.
     const approve = await fetch(`${baseUrl}/admin/reviews/${json.id}/approve`, {
       method: "POST",
-      headers: { authorization: `Bearer ${config.adminToken}`, accept: "application/json" },
+      headers,
+      body: JSON.stringify({ override: true }),
     });
     assert.equal(approve.status, 200);
+    assert.equal(((await approve.json()) as { overridden: boolean }).overridden, true);
+
+    const detail = (await (await fetch(`${baseUrl}/admin/reviews/${json.id}`, { headers })).json()) as {
+      history: Array<{ action: string; overridden: boolean }>;
+    };
+    assert.deepEqual(
+      detail.history.map((entry) => [entry.action, entry.overridden]),
+      [["approve", true]]
+    );
 
     const showcase = (await (await fetch(`${baseUrl}/showcase`)).json()) as unknown[];
     assert.equal(showcase.length, 1, "approving should publish the review");

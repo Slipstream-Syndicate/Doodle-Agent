@@ -6,6 +6,8 @@ import { expectedSignoff } from "./validation";
 
 /** Control characters and zero-width/bidi marks used to smuggle hidden text. */
 const INVISIBLE_CHARS =
+  // Matching control characters is the whole point of this pattern.
+  // eslint-disable-next-line no-control-regex
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 
 /**

@@ -58,8 +58,9 @@ export function renderConstraints(client: ClientConfig): string {
   return HARD_CONSTRAINTS.map(
     (constraint) =>
       "- " +
+      // Function replacers: a `$&` or `$1` in a configured name must be inserted literally.
       constraint.text
-        .replace(/\{\{productName\}\}/g, client.productName)
-        .replace(/\{\{contact\}\}/g, client.publicContactChannel)
+        .replace(/\{\{productName\}\}/g, () => client.productName)
+        .replace(/\{\{contact\}\}/g, () => client.publicContactChannel)
   ).join("\n");
 }

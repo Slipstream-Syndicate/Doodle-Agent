@@ -101,3 +101,33 @@ describe("classifyReview — escalation phrasing coverage", () => {
     });
   }
 });
+
+describe("classifyReview — ordinary reviews do not page anyone", () => {
+  /**
+   * Every flag sends a [PRIORITY] email. These used to fire on everyday English --
+   * a capitalized first word read as an employee's name, "going to" read as churn --
+   * which buries the real escalations in noise.
+   */
+  const ordinary: Array<[string, string]> = [
+    ["a sentence opening with a verb", "Arrived on time and works well."],
+    ["a delivery note", "Delivered in two days, love it."],
+    ["a generic product gripe", "The app is useless on Android."],
+    ["a pronoun subject", "It was useless after the update."],
+    ["future tense", "I'm going to recommend it to friends."],
+    ["an easy cancellation", "Easy to cancel an order if needed."],
+    ["an adjective before staff", "Friendly staff and quick shipping."],
+    ["a setup remark", "Installation was quick and the manual is clear."],
+  ];
+
+  for (const [name, text] of ordinary) {
+    it(`leaves ${name} unflagged`, () => {
+      const result = classifyReview({ rating: 4, text });
+      assert.equal(result.escalation.flagged, false, `wrongly flagged (${result.escalation.reasons.join(", ")}): ${text}`);
+    });
+  }
+
+  it("still catches a cancellation threat phrased plainly", () => {
+    assert.ok(classifyReview({ rating: 1, text: "I'm cancelling my account." }).escalation.flagged);
+    assert.ok(classifyReview({ rating: 1, text: "We will cancel and move to a competitor." }).escalation.flagged);
+  });
+});

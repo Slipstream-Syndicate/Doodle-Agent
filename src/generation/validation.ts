@@ -66,6 +66,8 @@ const ROADMAP_OR_PRICING_PATTERNS: RegExp[] = [
 const EMAIL_PATTERN = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const PHONE_PATTERN = /\+?\d[\d\s().-]{8,}\d/g;
 const LONG_DIGIT_RUN = /\b\d{6,}\b/g;
+/** Calendar dates look like phone numbers to PHONE_PATTERN but are not personal data. */
+const DATE_LIKE = /^\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\s*$/;
 
 /**
  * Words carrying no personalization signal. A reply echoing only these has not shown
@@ -134,11 +136,23 @@ export function extractSalientTerms(review: IncomingReview, client: ClientConfig
   return terms;
 }
 
+/**
+ * A term counts as echoed when a reply word shares its stem, or is the same word with a
+ * short inflection the crude stemmer missed ("charger" for "charg"). Whole-word matching
+ * keeps "care" from being satisfied by an unrelated "careful" or "scared".
+ */
 export function matchedSalientTerms(replyText: string, terms: string[]): string[] {
-  const replyStems = new Set(tokenize(replyText).map(stem));
-  const replyLower = replyText.toLowerCase();
-  return terms.filter((term) => replyStems.has(term) || replyLower.includes(term));
+  const tokens = tokenize(replyText).map((token) => token.replace(/'/g, ""));
+  const replyStems = new Set(tokens.map(stem));
+  return terms.filter(
+    (term) =>
+      replyStems.has(term) ||
+      tokens.some((token) => token.startsWith(term) && INFLECTIONS.has(token.slice(term.length)))
+  );
 }
+
+/** Endings that keep a word's meaning ("charg" → "charger"), unlike "care" → "careful". */
+const INFLECTIONS = new Set(["e", "s", "es", "ed", "er", "ers", "ing", "y", "ies"]);
 
 /** How many salient terms a reply must echo before it counts as personalized. */
 export function requiredTermMatches(termCount: number): number {
@@ -255,10 +269,12 @@ export function validateReply(
     });
   }
 
-  const allowedContact = client.publicContactChannel.toLowerCase();
-  const leakedEmail = (reply.match(EMAIL_PATTERN) ?? []).find(
-    (email) => !allowedContact.includes(email.toLowerCase())
+  // Exact address comparison: a substring test would let "t@acme.com" through just
+  // because the public contact happens to be "support@acme.com".
+  const allowedEmails = new Set(
+    (client.publicContactChannel.match(EMAIL_PATTERN) ?? []).map((email) => email.toLowerCase())
   );
+  const leakedEmail = (reply.match(EMAIL_PATTERN) ?? []).find((email) => !allowedEmails.has(email.toLowerCase()));
   if (leakedEmail) {
     issues.push({
       code: "personal_data_echo",
@@ -269,11 +285,11 @@ export function validateReply(
   // Strip the configured contact channel first, so a support phone line in the config
   // does not trip the phone-number check against itself.
   const withoutContact = reply.replace(new RegExp(escapeRegex(client.publicContactChannel), "gi"), " ");
-  const phone = withoutContact.match(PHONE_PATTERN);
+  const phone = (withoutContact.match(PHONE_PATTERN) ?? []).find((candidate) => !DATE_LIKE.test(candidate));
   if (phone) {
     issues.push({
       code: "personal_data_echo",
-      detail: `Reply contains a phone-number-like string ("${phone[0].trim()}").`,
+      detail: `Reply contains a phone-number-like string ("${phone.trim()}").`,
     });
   }
   const digitRun = withoutContact.match(LONG_DIGIT_RUN);

@@ -4,7 +4,10 @@ services:
     image: ai-review-response-agent:latest
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      # Bound to localhost: put a TLS-terminating reverse proxy in front for public traffic
+      # and set TRUST_PROXY_HOPS=1 in .env. Change to "3000:3000" only if you understand
+      # that clients then connect directly (and keep TRUST_PROXY_HOPS=0).
+      - "127.0.0.1:3000:3000"
     env_file:
       - .env
     environment:
@@ -15,6 +18,7 @@ services:
       # The per-deployment config, mounted read-only.
       - ./client.config.json:/app/client.config.json:ro
       - review-data:/app/data
+    stop_grace_period: 20s
 
 volumes:
   review-data:

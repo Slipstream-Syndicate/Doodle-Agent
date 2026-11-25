@@ -1,12 +1,20 @@
-import dotenv from "dotenv";
-dotenv.config();
-
 import { loadConfig } from "./config/loadConfig";
-import { getDb } from "./db";
-import { resumePendingIntake } from "./intake/worker";
+import { closeDb, getDb } from "./db";
 import { createServer } from "./server";
+import { startWorker } from "./worker";
+
+/** Load .env if present (Node's built-in loader; real environment variables win). */
+function loadEnvFile(): void {
+  try {
+    process.loadEnvFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
 
 function main(): void {
+  loadEnvFile();
+
   let config;
   try {
     config = loadConfig();
@@ -19,10 +27,18 @@ function main(): void {
 
   getDb();
 
-  // Anything still queued was accepted but never answered -- finish it before serving.
-  void resumePendingIntake(config).catch((error) => {
-    console.error("Failed to resume the intake queue:", error);
-  });
+  if (!config.smtp.host) {
+    console.warn("SMTP_HOST is not set: feedback emails will be written to the log, not sent.");
+  }
+  if (config.trustProxyHops === 0 && process.env.NODE_ENV === "production") {
+    console.warn(
+      "TRUST_PROXY_HOPS is 0: client IPs are taken from the socket. If this runs behind a reverse proxy, " +
+        "set TRUST_PROXY_HOPS to the number of proxies or every client will share one rate-limit bucket."
+    );
+  }
+
+  // Resumes anything left in the queue/outbox from a crash or deploy, then keeps retrying.
+  const worker = startWorker(config);
 
   const app = createServer(config);
   const server = app.listen(config.port, () => {
@@ -30,15 +46,28 @@ function main(): void {
       `AI review response agent listening on port ${config.port}\n` +
         `  client:   ${config.client.productName}\n` +
         `  provider: ${config.client.llm.provider} (${config.client.llm.model})\n` +
+        `  intake:   ${config.intakeApiKeys.length} API key(s)` +
+        `${config.client.intake.allowPublicSubmissions ? ", public review form enabled" : ""}\n` +
         `  admin:    http://localhost:${config.port}/admin`
     );
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`\nReceived ${signal}, shutting down.`);
-    server.close(() => process.exit(0));
     // Don't hang forever on a stuck keep-alive connection.
-    setTimeout(() => process.exit(1), 10_000).unref();
+    setTimeout(() => process.exit(1), 15_000).unref();
+
+    server.close(() => {
+      // In-flight work that does not finish is safe: it is still queued and resumes on boot.
+      void worker.stop(10_000).finally(() => {
+        closeDb();
+        process.exit(0);
+      });
+    });
+    server.closeIdleConnections();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

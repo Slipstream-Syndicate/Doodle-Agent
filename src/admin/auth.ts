@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from "express";
 import type { AppConfig } from "../config/loadConfig";
 
 export const ADMIN_COOKIE = "review_agent_admin";
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 /**
  * Constant-time token comparison. A plain `===` leaks how many leading characters matched
@@ -34,55 +35,100 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
-export interface ExtractedToken {
-  token: string;
-  source: "header" | "cookie" | "query";
+/**
+ * Browser sessions carry a signed, expiring ticket -- never the admin token itself -- so a
+ * leaked cookie expires on its own and cannot be replayed as the master credential.
+ * Rotating ADMIN_TOKEN invalidates every outstanding session.
+ */
+function sessionKey(adminToken: string): Buffer {
+  return crypto.createHash("sha256").update(`admin-session:v1:${adminToken}`, "utf8").digest();
 }
 
-export function extractToken(req: Request): ExtractedToken | null {
+export function createSession(adminToken: string, now = Date.now()): string {
+  const expires = String(now + SESSION_TTL_MS);
+  const nonce = crypto.randomBytes(12).toString("base64url");
+  const mac = crypto.createHmac("sha256", sessionKey(adminToken)).update(`${expires}.${nonce}`).digest("base64url");
+  return `v1.${expires}.${nonce}.${mac}`;
+}
+
+export function verifySession(value: string, adminToken: string, now = Date.now()): boolean {
+  const parts = value.split(".");
+  if (parts.length !== 4 || parts[0] !== "v1") return false;
+  const [, expires, nonce, mac] = parts;
+  const expected = crypto.createHmac("sha256", sessionKey(adminToken)).update(`${expires}.${nonce}`).digest();
+  const provided = Buffer.from(mac, "base64url");
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) return false;
+  const expiry = Number(expires);
+  return Number.isFinite(expiry) && expiry > now;
+}
+
+export type AuthSource = "header" | "cookie" | "query";
+
+/** Returns how the request authenticated, or null if it did not. */
+export function authenticate(req: Request, config: AppConfig): AuthSource | null {
   const header = req.get("authorization");
   if (header?.startsWith("Bearer ")) {
     const token = header.slice("Bearer ".length).trim();
-    if (token) return { token, source: "header" };
+    return token && tokensMatch(token, config.adminToken) ? "header" : null;
   }
 
-  const cookies = parseCookies(req.headers.cookie);
-  if (cookies[ADMIN_COOKIE]) {
-    return { token: cookies[ADMIN_COOKIE], source: "cookie" };
-  }
+  const cookie = parseCookies(req.headers.cookie)[ADMIN_COOKIE];
+  if (cookie && verifySession(cookie, config.adminToken)) return "cookie";
 
   const queryToken = req.query.token;
-  if (typeof queryToken === "string" && queryToken.length > 0) {
-    return { token: queryToken, source: "query" };
+  if (typeof queryToken === "string" && queryToken.length > 0 && tokensMatch(queryToken, config.adminToken)) {
+    return "query";
   }
-
   return null;
 }
 
-export function setAdminCookie(res: Response, token: string): void {
-  res.cookie(ADMIN_COOKIE, token, {
+export function setAdminCookie(req: Request, res: Response, value: string, maxAge = SESSION_TTL_MS): void {
+  res.cookie(ADMIN_COOKIE, value, {
     httpOnly: true,
     sameSite: "strict",
-    // Only send over TLS in production; a local HTTP deployment would never receive it otherwise.
-    secure: process.env.NODE_ENV === "production",
-    maxAge: 12 * 60 * 60 * 1000,
+    // Secure whenever the request itself arrived over TLS (directly, or via a trusted
+    // proxy). Pinning it to NODE_ENV made a plain-HTTP deployment's login loop forever.
+    secure: req.secure,
+    maxAge,
     path: "/admin",
   });
+}
+
+export function clearAdminCookie(req: Request, res: Response): void {
+  res.clearCookie(ADMIN_COOKIE, { httpOnly: true, sameSite: "strict", secure: req.secure, path: "/admin" });
+}
+
+/**
+ * Defence in depth for cookie-authenticated form posts: SameSite=Strict already keeps the
+ * cookie off cross-site requests, and this rejects any state change whose Origin (or
+ * Referer) names another site.
+ */
+function sameOrigin(req: Request): boolean {
+  const origin = req.get("origin") ?? req.get("referer");
+  if (!origin) return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const hosts = [req.get("host")];
+  if (req.app.get("trust proxy")) hosts.push(req.get("x-forwarded-host")?.split(",")[0]?.trim());
+  return hosts.some((host) => host !== undefined && host === originHost);
 }
 
 /**
  * Gate for the admin API and dashboard.
  *
  * A token supplied in the query string is accepted once to bootstrap a browser session,
- * then exchanged for an HttpOnly SameSite=Strict cookie and redirected away, so the secret
- * stops appearing in browser history, referrer headers, and access logs. SameSite=Strict is
- * what keeps the cookie from being usable for cross-site request forgery on the POST routes.
+ * then exchanged for a signed HttpOnly SameSite=Strict session cookie and redirected away,
+ * so the secret stops appearing in browser history, referrer headers, and access logs.
  */
 export function requireAdmin(config: AppConfig) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const extracted = extractToken(req);
+    const source = authenticate(req, config);
 
-    if (!extracted || !tokensMatch(extracted.token, config.adminToken)) {
+    if (!source) {
       res.setHeader("WWW-Authenticate", 'Bearer realm="review-agent-admin"');
       res.status(401);
       if (req.accepts(["html", "json"]) === "html") {
@@ -96,11 +142,20 @@ export function requireAdmin(config: AppConfig) {
       return;
     }
 
-    if (extracted.source === "query" && req.method === "GET") {
-      setAdminCookie(res, extracted.token);
+    if (source === "query") {
+      if (req.method !== "GET") {
+        res.status(401).json({ error: "Send the admin token in the Authorization header" });
+        return;
+      }
+      setAdminCookie(req, res, createSession(config.adminToken));
       const url = new URL(req.originalUrl, "http://placeholder.invalid");
       url.searchParams.delete("token");
       res.redirect(302, url.pathname + (url.search || ""));
+      return;
+    }
+
+    if (source === "cookie" && req.method !== "GET" && req.method !== "HEAD" && !sameOrigin(req)) {
+      res.status(403).json({ error: "Cross-origin request rejected" });
       return;
     }
 

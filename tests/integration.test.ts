@@ -10,8 +10,9 @@ import type { Transporter } from "nodemailer";
 import { getDb, getReviewByExternalId } from "../src/db";
 import { buildCallbackPayload, signPayload } from "../src/routing/callback";
 import { setTransport } from "../src/routing/feedback-portal/email";
+import { processDueOutbox } from "../src/routing/outbox";
 import { createServer } from "../src/server";
-import { makeAppConfig } from "./helpers";
+import { intakeHeaders, makeAppConfig, waitFor } from "./helpers";
 
 /**
  * The company owns review collection; this agent only replies. These tests cover the
@@ -66,7 +67,7 @@ async function serverFor(clientOverrides: Record<string, unknown>) {
   });
   const app = createServer(config).listen(0);
   await new Promise<void>((resolve) => app.once("listening", resolve));
-  return { app, base: `http://127.0.0.1:${(app.address() as AddressInfo).port}` };
+  return { app, config, base: `http://127.0.0.1:${(app.address() as AddressInfo).port}` };
 }
 
 function close(server: Server) {
@@ -105,7 +106,7 @@ describe("externalId — correlating the reply to the company's own record", () 
     try {
       const res = await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
       const json = (await res.json()) as Record<string, unknown>;
@@ -124,7 +125,7 @@ describe("externalId — correlating the reply to the company's own record", () 
       const send = () =>
         fetch(`${base}/reviews`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: intakeHeaders(),
           body: JSON.stringify(review),
         });
 
@@ -148,7 +149,7 @@ describe("externalId — correlating the reply to the company's own record", () 
     try {
       const res = await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify({ rating: 5, text: review.text }),
       });
       assert.equal(res.status, 201);
@@ -165,7 +166,7 @@ describe("async intake", () => {
     try {
       const res = await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
       const json = (await res.json()) as Record<string, unknown>;
@@ -184,16 +185,11 @@ describe("async intake", () => {
     try {
       await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
 
-      // Poll briefly for the out-of-band delivery.
-      for (let i = 0; i < 40 && received.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
-
-      assert.equal(received.length, 1, "callback should have been delivered");
+      await waitFor(() => received.length === 1, 3000, "callback delivery");
       const payload = JSON.parse(received[0].body);
       assert.equal(payload.event, "reply.posted");
       assert.equal(payload.review.externalId, "shopify-review-9931");
@@ -211,28 +207,40 @@ describe("callback delivery", () => {
     try {
       await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
-      assert.equal(received.length, 1);
+      await waitFor(() => received.length === 1, 3000, "callback delivery");
+      await waitFor(
+        () => getReviewByExternalId("shopify-review-9931")?.callbackStatus === "delivered",
+        3000,
+        "delivered status"
+      );
     } finally {
       await close(app);
     }
   });
 
-  it("records a failed delivery rather than losing it silently", async () => {
+  it("retries a failed delivery in the background and records the final failure", async () => {
     callbackShouldFail = true;
-    const { app, base } = await serverFor({
+    const { app, base, config } = await serverFor({
       integration: { mode: "sync", callbackUrl, callbackRetries: 1 },
     });
     try {
       const res = await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
-      // The review itself still succeeds -- a broken callback must not lose the reply.
+      // The review itself still succeeds -- a broken callback must not lose the reply,
+      // and the response does not wait for the callback at all.
       assert.equal(res.status, 201);
+      await waitFor(() => received.length === 1, 3000, "first callback attempt");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(getReviewByExternalId("shopify-review-9931")?.callbackStatus, "pending", "retry scheduled");
+
+      // The background worker's next pass makes the retry; with callbackRetries: 1 it is the last.
+      await processDueOutbox(config, Date.now(), () => {});
       assert.equal(received.length, 2, "should retry once");
       assert.equal(getReviewByExternalId("shopify-review-9931")?.callbackStatus, "failed");
     } finally {
@@ -245,7 +253,7 @@ describe("callback delivery", () => {
     try {
       await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
       assert.equal(received.length, 0);
@@ -273,6 +281,7 @@ describe("callback delivery", () => {
         validationIssues: [{ code: "compensation_promise", detail: "offers a refund" }],
         generationAttempts: 3,
         callbackStatus: "pending",
+        source: "api",
         createdAt: "2026-01-01 00:00:00",
         updatedAt: "2026-01-01 00:00:00",
       },
@@ -300,11 +309,11 @@ describe("callback signature", () => {
     try {
       await fetch(`${base}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(review),
       });
 
-      assert.equal(received.length, 1);
+      await waitFor(() => received.length === 1, 3000, "callback delivery");
       const { body, signature } = received[0];
       assert.ok(signature, "signature header should be present");
 

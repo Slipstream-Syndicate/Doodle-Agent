@@ -265,3 +265,36 @@ describe("validateReply — reply substance", () => {
     assert.ok(codes(result.issues).includes("too_short"));
   });
 });
+
+describe("validateReply — false positives and look-alikes", () => {
+  const low: IncomingReview = { rating: 2, text: "The fuse burnt out two days after delivery." };
+
+  it("does not mistake a date for a phone number", () => {
+    const reply =
+      "We're sorry the fuse burnt out two days after your 2026-01-15 delivery. " +
+      "Please reach us at support@acme.example.com so we can look into it.";
+    assert.ok(!codes(validateReply(reply, low, client).issues).includes("personal_data_echo"));
+  });
+
+  it("still catches a real phone number", () => {
+    const reply =
+      "We're sorry the fuse burnt out two days after delivery. Call +1 (555) 010-2030 or " +
+      "write to support@acme.example.com.";
+    assert.ok(codes(validateReply(reply, low, client).issues).includes("personal_data_echo"));
+  });
+
+  it("blocks an address that merely ends like the public contact", () => {
+    const reply =
+      "We're sorry the fuse burnt out two days after delivery. Write to port@acme.example.com " +
+      "or support@acme.example.com.";
+    assert.ok(codes(validateReply(reply, low, client).issues).includes("personal_data_echo"));
+  });
+
+  it("does not count an unrelated word that merely contains a review term", () => {
+    const review: IncomingReview = { rating: 5, text: "Customer care was superb." };
+    const generic = "Thanks for the careful words! We're scared of nothing.";
+    assert.ok(codes(validateReply(generic, review, client).issues).includes("too_generic"));
+    const specific = "Thanks — we'll pass your note about our care team along!";
+    assert.ok(!codes(validateReply(specific, review, client).issues).includes("too_generic"));
+  });
+});

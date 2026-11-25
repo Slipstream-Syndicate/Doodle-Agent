@@ -10,6 +10,9 @@ data
 client.config.json
 .git
 .gitignore
+.github
+eslint.config.mjs
+*.png
 *.md
 !README.md
 # Instruction templates are loaded at runtime and must ship with the image.

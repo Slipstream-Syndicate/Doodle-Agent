@@ -115,7 +115,8 @@ describe("processReview — auto-post defaults", () => {
 
   it("routes low-rated reviews to the feedback portal", async () => {
     const sent = stubMail();
-    await processReview(fuseReview, makeAppConfig(), { adapter: fakeAdapter([goodLowReply]) });
+    const { routing } = await processReview(fuseReview, makeAppConfig(), { adapter: fakeAdapter([goodLowReply]) });
+    await routing;
 
     assert.equal(sent.length, 1);
     assert.match(String(sent[0].subject), /2-star/);
@@ -124,7 +125,8 @@ describe("processReview — auto-post defaults", () => {
 
   it("does not email the portal about an ordinary high-rated review", async () => {
     const sent = stubMail();
-    await processReview(praiseReview, makeAppConfig(), { adapter: fakeAdapter([goodHighReply]) });
+    const { routing } = await processReview(praiseReview, makeAppConfig(), { adapter: fakeAdapter([goodHighReply]) });
+    await routing;
     assert.equal(sent.length, 0);
   });
 
@@ -137,7 +139,8 @@ describe("processReview — auto-post defaults", () => {
     };
     const reply = fullReply("Thanks Sam — glad the fast-charge dock works well for you.");
 
-    const { record } = await processReview(review, makeAppConfig(), { adapter: fakeAdapter([reply]) });
+    const { record, routing } = await processReview(review, makeAppConfig(), { adapter: fakeAdapter([reply]) });
+    await routing;
 
     assert.equal(record.tier, "high");
     assert.equal(record.escalationFlagged, true);
@@ -153,10 +156,11 @@ describe("processReview — auto-post defaults", () => {
     } as unknown as Transporter);
 
     const onRouteError = mock.fn();
-    const { record } = await processReview(fuseReview, makeAppConfig(), {
+    const { record, routing } = await processReview(fuseReview, makeAppConfig(), {
       adapter: fakeAdapter([goodLowReply]),
       onRouteError,
     });
+    await routing;
 
     assert.equal(onRouteError.mock.callCount(), 1);
     assert.equal(record.replyStatus, "posted");
@@ -166,9 +170,10 @@ describe("processReview — auto-post defaults", () => {
 describe("processReview — guardrail hold", () => {
   it("never posts a reply that failed validation", async () => {
     const sent = stubMail();
-    const { record } = await processReview(fuseReview, makeAppConfig(), {
+    const { record, routing } = await processReview(fuseReview, makeAppConfig(), {
       adapter: fakeAdapter([fullReply("We will refund you in full.")]),
     });
+    await routing;
 
     assert.equal(record.replyStatus, "needs_review");
     assert.ok(record.validationIssues.some((issue) => issue.code === "compensation_promise"));

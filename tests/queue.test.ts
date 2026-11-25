@@ -135,7 +135,7 @@ describe("intake queue — poison payload", () => {
     const id = enqueueIntake(review);
 
     for (let i = 0; i < MAX_INTAKE_ATTEMPTS; i++) {
-      recordIntakeAttempt(id, "boom");
+      recordIntakeAttempt(id, "boom", 0);
     }
 
     assert.equal(listQueuedIntake().length, 0, "parked items stop being retried");
