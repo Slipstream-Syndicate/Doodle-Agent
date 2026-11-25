@@ -10,7 +10,7 @@ import type { AppConfig } from "../src/config/loadConfig";
 import { getDb, insertReview } from "../src/db";
 import { setTransport } from "../src/routing/feedback-portal/email";
 import { createServer } from "../src/server";
-import { makeAppConfig } from "./helpers";
+import { intakeHeaders, makeAppConfig } from "./helpers";
 
 const config: AppConfig = makeAppConfig({ allowedOrigins: ["https://acme.example.com"] });
 
@@ -68,7 +68,7 @@ describe("POST /reviews — input validation", () => {
     it(`rejects ${name}`, async () => {
       const res = await fetch(`${baseUrl}/reviews`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: intakeHeaders(),
         body: JSON.stringify(body),
       });
       assert.equal(res.status, 400);
@@ -78,7 +78,7 @@ describe("POST /reviews — input validation", () => {
   it("rejects a payload that tries to set its own status — mass assignment guard", async () => {
     const res = await fetch(`${baseUrl}/reviews`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: intakeHeaders(),
       body: JSON.stringify({ rating: 1, text: "bad", replyStatus: "posted", id: 99 }),
     });
     assert.equal(res.status, 400);
@@ -197,8 +197,8 @@ describe("Admin API", () => {
     assert.equal(pending.length, 1);
   });
 
-  it("approving a held reply posts it and publishes the review", async () => {
-    const record = seed({ replyStatus: "needs_review", showcaseStatus: "pending_approval" });
+  it("approving a reply held by the approval gate posts it and publishes the review", async () => {
+    const record = seed({ replyStatus: "pending_approval", showcaseStatus: "pending_approval" });
 
     const res = await fetch(`${baseUrl}/admin/reviews/${record.id}/approve`, {
       method: "POST",
@@ -275,7 +275,7 @@ describe("Security headers and error handling", () => {
   it("rejects an oversized body rather than buffering it", async () => {
     const res = await fetch(`${baseUrl}/reviews`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: intakeHeaders(),
       body: JSON.stringify({ rating: 5, text: "a".repeat(200_000) }),
     });
     assert.ok(res.status === 413 || res.status === 400, `got ${res.status}`);

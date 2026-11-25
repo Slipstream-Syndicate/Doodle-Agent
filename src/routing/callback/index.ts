@@ -1,22 +1,27 @@
 import crypto from "node:crypto";
 import { resolveAgentIdentity } from "../../agent/identity";
 import type { AppConfig } from "../../config/loadConfig";
-import { setCallbackStatus } from "../../db";
-import type { CallbackStatus, ReviewRecord } from "../../types";
+import type { ReviewRecord } from "../../types";
 
 /**
  * Pushes the finished reply back to the company's own system.
  *
  * The company owns the review surface, so a reply that only lives in this database is
- * useless to them. This is the delivery path that closes the loop.
+ * useless to them. This is the delivery path that closes the loop. Delivery itself is
+ * driven by the outbox (routing/outbox.ts), which retries with backoff and survives
+ * restarts; this module builds and sends a single attempt.
  *
  * The destination comes from config, never from a request body -- a caller-supplied URL
  * would let anyone point this at internal addresses and turn the agent into an SSRF proxy.
  */
 
+export type CallbackEvent = "reply.posted" | "reply.held" | "reply.rejected";
+
 export interface CallbackPayload {
-  event: "reply.posted" | "reply.held";
-  deliveredAt: string;
+  /** Unique per event. Retries of the same event reuse it, so receivers can deduplicate. */
+  eventId: string;
+  event: CallbackEvent;
+  createdAt: string;
   review: {
     id: number;
     externalId: string | null;
@@ -27,7 +32,7 @@ export interface CallbackPayload {
   };
   reply: {
     status: ReviewRecord["replyStatus"];
-    /** Null unless the reply actually passed the guardrails and was posted. */
+    /** Null unless the reply actually passed the guardrails (or a human cleared it) and was posted. */
     text: string | null;
     agent: ReturnType<typeof resolveAgentIdentity> | null;
   };
@@ -37,11 +42,18 @@ export interface CallbackPayload {
   };
 }
 
+function eventFor(record: ReviewRecord): CallbackEvent {
+  if (record.replyStatus === "posted") return "reply.posted";
+  if (record.replyStatus === "rejected") return "reply.rejected";
+  return "reply.held";
+}
+
 export function buildCallbackPayload(record: ReviewRecord, config: AppConfig): CallbackPayload {
   const posted = record.replyStatus === "posted";
   return {
-    event: posted ? "reply.posted" : "reply.held",
-    deliveredAt: new Date().toISOString(),
+    eventId: crypto.randomUUID(),
+    event: eventFor(record),
+    createdAt: new Date().toISOString(),
     review: {
       id: record.id,
       externalId: record.externalId,
@@ -70,7 +82,10 @@ export function signPayload(body: string, secret: string): string {
   return "sha256=" + crypto.createHmac("sha256", secret).update(body, "utf8").digest("hex");
 }
 
-async function attemptDelivery(url: string, body: string, config: AppConfig): Promise<boolean> {
+export const CALLBACK_TIMEOUT_MS = 10_000;
+
+/** One delivery attempt. Throws with a descriptive message on any failure. */
+export async function sendCallback(url: string, body: string, config: AppConfig): Promise<void> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     "user-agent": "ai-review-response-agent/1.0",
@@ -79,46 +94,17 @@ async function attemptDelivery(url: string, body: string, config: AppConfig): Pr
     headers["x-review-agent-signature"] = signPayload(body, config.callbackSecret);
   }
 
-  // Bounded so a hanging endpoint cannot pin the process.
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const res = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeout);
+  // Bounded so a hanging endpoint cannot pin a worker; redirects are not followed so a
+  // compromised receiver cannot bounce the request to an internal address.
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body,
+    redirect: "manual",
+    signal: AbortSignal.timeout(CALLBACK_TIMEOUT_MS),
+  });
+  await res.body?.cancel();
+  if (!res.ok) {
+    throw new Error(`Callback endpoint responded ${res.status}`);
   }
-}
-
-/**
- * Deliver with a small bounded retry. Returns the status recorded against the review so an
- * operator can see, in the dashboard, whether the company's system actually received it.
- */
-export async function deliverCallback(
-  record: ReviewRecord,
-  config: AppConfig
-): Promise<CallbackStatus> {
-  const url = config.client.integration.callbackUrl;
-  if (!url) {
-    return "not_configured";
-  }
-
-  const body = JSON.stringify(buildCallbackPayload(record, config));
-  const attempts = config.client.integration.callbackRetries + 1;
-
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (await attemptDelivery(url, body, config)) {
-      setCallbackStatus(record.id, "delivered");
-      return "delivered";
-    }
-    if (attempt < attempts) {
-      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
-    }
-  }
-
-  console.error(`Callback delivery failed for review ${record.id} after ${attempts} attempt(s)`);
-  setCallbackStatus(record.id, "failed");
-  return "failed";
 }

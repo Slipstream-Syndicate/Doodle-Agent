@@ -6,14 +6,16 @@ import { resolveAgentIdentity } from "./agent/identity";
 import { createAdminRouter } from "./admin";
 import type { AppConfig } from "./config/loadConfig";
 import { createIngestionRouter } from "./ingestion";
+import { appRoot } from "./paths";
 import { getShowcaseFeed } from "./routing/showcase";
 
 export function createServer(config: AppConfig): Express {
   const app = express();
 
-  // Behind a reverse proxy (the usual self-hosted setup), trust exactly one hop so
-  // express-rate-limit keys on the real client IP instead of the proxy's.
-  app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS ?? 1));
+  // Trust exactly as many proxy hops as the deployment declares. The default of 0 takes
+  // the client IP from the socket: trusting X-Forwarded-For with no proxy in front would
+  // let any client pick its own IP and walk straight past the rate limiter.
+  app.set("trust proxy", config.trustProxyHops);
   app.disable("x-powered-by");
 
   app.use(
@@ -24,18 +26,21 @@ export function createServer(config: AppConfig): Express {
           defaultSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           scriptSrc: ["'self'"],
-          imgSrc: ["'self'", "data:"],
+          // https: so a configured agent.avatarUrl renders in the dashboard too.
+          imgSrc: ["'self'", "data:", "https:"],
           objectSrc: ["'none'"],
           frameAncestors: ["'none'"],
           baseUri: ["'self'"],
+          formAction: ["'self'"],
         },
       },
-      crossOriginResourcePolicy: { policy: "cross-origin" },
+      // Only the widget assets and public endpoints are meant to be loaded cross-origin.
+      crossOriginResourcePolicy: { policy: "same-origin" },
     })
   );
 
   /**
-   * The widgets run on the client's own website, so those two public endpoints are
+   * The widgets run on the client's own website, so those public endpoints are
    * cross-origin by design. Origins are allowlisted from config: an empty list means
    * same-origin only, never "*", so a deployment cannot accidentally expose itself.
    */
@@ -51,6 +56,10 @@ export function createServer(config: AppConfig): Express {
     methods: ["GET", "POST"],
     maxAge: 600,
   });
+  const crossOriginResource = (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  };
 
   app.use(express.json({ limit: "64kb" }));
   app.use(express.urlencoded({ extended: false, limit: "64kb" }));
@@ -59,13 +68,22 @@ export function createServer(config: AppConfig): Express {
     res.json({ status: "ok" });
   });
 
-  app.use("/agent", corsMiddleware);
-  app.use("/reviews", corsMiddleware);
-  app.use("/showcase", corsMiddleware);
+  app.use(["/agent", "/reviews", "/showcase"], crossOriginResource, corsMiddleware);
+
+  // The demo page submits real, billable reviews, so it only exists when the public
+  // review form is actually enabled.
+  app.get("/widget/demo.html", (req, res, next) => {
+    if (!config.client.intake.allowPublicSubmissions) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    next();
+  });
   app.use(
     "/widget",
+    crossOriginResource,
     corsMiddleware,
-    express.static(path.resolve(process.cwd(), "src", "widget"), {
+    express.static(path.join(appRoot(), "src", "widget"), {
       maxAge: "1h",
       index: false,
       dotfiles: "ignore",

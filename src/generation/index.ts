@@ -44,12 +44,18 @@ export async function generateReply(
     const userMessage =
       attempt === 1 ? baseMessage : `${baseMessage}\n\n${buildRetryMessage(lastReply, lastIssues)}`;
 
+    const { llm } = config.client;
     const draft = await adapter.generate({
       systemPrompt,
       userMessage,
-      model: config.client.llm.model,
+      model: llm.model,
       apiKey: config.llmApiKey,
-      baseUrl: config.client.llm.baseUrl,
+      baseUrl: llm.baseUrl,
+      maxTokens: llm.maxTokens,
+      temperature: llm.temperature,
+      effort: llm.effort,
+      timeoutMs: llm.timeoutMs,
+      maxRetries: llm.maxRetries,
     });
 
     lastReply = draft.trim();

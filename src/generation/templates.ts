@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { appRoot } from "../paths";
 
 /**
  * Loads the instruction templates from disk.
@@ -18,7 +19,7 @@ export type TemplateName = "system" | "user" | "retry";
 const cache = new Map<TemplateName, string>();
 
 export function promptsDir(): string {
-  return process.env.PROMPTS_DIR ?? path.resolve(process.cwd(), "prompts");
+  return process.env.PROMPTS_DIR ? path.resolve(process.env.PROMPTS_DIR) : path.join(appRoot(), "prompts");
 }
 
 export function loadTemplate(name: TemplateName): string {

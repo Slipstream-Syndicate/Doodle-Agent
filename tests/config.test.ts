@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { readClientConfig } from "../src/config/loadConfig";
+import { loadConfig, readClientConfig } from "../src/config/loadConfig";
 import { clientConfigSchema } from "../src/config/schema";
 import { tokensMatch } from "../src/admin/auth";
 
@@ -87,5 +87,63 @@ describe("tokensMatch", () => {
     assert.equal(tokensMatch("s3cret-token-valuf", "s3cret-token-value"), false);
     assert.equal(tokensMatch("s3cret", "s3cret-token-value"), false);
     assert.equal(tokensMatch("", "s3cret-token-value"), false);
+  });
+});
+
+describe("loadConfig — refuses unsafe or broken settings", () => {
+  const ENV_KEYS = [
+    "CLIENT_CONFIG_PATH", "ADMIN_TOKEN", "LLM_API_KEY", "INTAKE_API_KEYS", "TRUST_PROXY_HOPS",
+    "SMTP_HOST", "SMTP_USER", "SMTP_PASS", "INGEST_RATE_LIMIT",
+  ];
+
+  function withEnv(env: Record<string, string>, clientOverrides: Record<string, unknown> = {}) {
+    const saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+    for (const key of ENV_KEYS) delete process.env[key];
+    Object.assign(process.env, {
+      CLIENT_CONFIG_PATH: writeTempConfig(JSON.stringify({ ...minimal, ...clientOverrides })),
+      ADMIN_TOKEN: "a".repeat(32),
+      LLM_API_KEY: "sk-test",
+      ...env,
+    });
+    try {
+      return loadConfig();
+    } finally {
+      for (const key of ENV_KEYS) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  }
+
+  const KEY = "k".repeat(32);
+
+  it("loads with an intake key, no SMTP, and safe defaults", () => {
+    const config = withEnv({ INTAKE_API_KEYS: `${KEY}, ${"j".repeat(32)}` });
+    assert.deepEqual(config.intakeApiKeys, [KEY, "j".repeat(32)]);
+    assert.equal(config.trustProxyHops, 0, "no proxy is trusted unless declared");
+    assert.equal(config.smtp.host, null);
+  });
+
+  it("refuses to start with no way to submit reviews", () => {
+    assert.throws(() => withEnv({}), /No way to submit reviews/);
+    assert.doesNotThrow(() => withEnv({}, { intake: { allowPublicSubmissions: true } }));
+  });
+
+  it("refuses a short intake key", () => {
+    assert.throws(() => withEnv({ INTAKE_API_KEYS: "short" }), /at least 24 characters/);
+  });
+
+  it("refuses non-numeric tuning values instead of silently using NaN", () => {
+    assert.throws(() => withEnv({ INTAKE_API_KEYS: KEY, TRUST_PROXY_HOPS: "yes" }), /TRUST_PROXY_HOPS/);
+    assert.throws(() => withEnv({ INTAKE_API_KEYS: KEY, INGEST_RATE_LIMIT: "lots" }), /INGEST_RATE_LIMIT/);
+  });
+
+  it("refuses half-configured SMTP credentials", () => {
+    assert.throws(() => withEnv({ INTAKE_API_KEYS: KEY, SMTP_HOST: "smtp", SMTP_USER: "u" }), /SMTP_USER and SMTP_PASS/);
+  });
+
+  it("rejects a non-http callback URL", () => {
+    const result = clientConfigSchema.safeParse({ ...minimal, integration: { callbackUrl: "file:///etc/passwd" } });
+    assert.equal(result.success, false);
   });
 });

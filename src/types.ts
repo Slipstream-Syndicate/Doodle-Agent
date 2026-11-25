@@ -67,6 +67,13 @@ export interface GenerationOutcome {
 /** Outcome of pushing the finished reply back to the company system. */
 export type CallbackStatus = "not_configured" | "pending" | "delivered" | "failed";
 
+/**
+ * Where a review came from.
+ * - api:    an authenticated server-to-server submission from the company's own system
+ * - public: an anonymous browser submission through the embeddable review form
+ */
+export type ReviewSource = "api" | "public";
+
 export interface ReviewRecord {
   id: number;
   externalId: string | null;
@@ -82,6 +89,7 @@ export interface ReviewRecord {
   validationIssues: ValidationIssue[];
   generationAttempts: number;
   callbackStatus: CallbackStatus;
+  source: ReviewSource;
   createdAt: string;
   updatedAt: string;
 }
